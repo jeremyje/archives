@@ -369,10 +369,13 @@ func (f ArchiveFS) Open(name string) (fs.File, error) {
 			return nil, err
 		}
 		defer func() {
-			// close the archive file if extraction failed; we can only
-			// count on the user/caller closing it if they successfully
-			// got the handle to the extracted file
-			if err != nil {
+			// closeBoth (below) hands ownership of archiveFile to the returned
+			// fs.File for the regular-file case, in which case archiveFile is
+			// nil'd out below so this is a no-op; for every other case (dirFile,
+			// not-found, or an extraction error) we still own it here and must
+			// close it ourselves, since dirFile.Close is a no-op and never
+			// references the file we opened.
+			if archiveFile != nil {
 				archiveFile.Close()
 			}
 		}()
@@ -399,10 +402,10 @@ func (f ArchiveFS) Open(name string) (fs.File, error) {
 			return nil, err
 		}
 		if archiveFile != nil {
-			// the archiveFile is closed at return only if there's an
-			// error; in this case, though, we can close it regardless
-			if err := archiveFile.Close(); err != nil {
-				return nil, err
+			closeErr := archiveFile.Close()
+			archiveFile = nil // don't let the deferred close run again
+			if closeErr != nil {
+				return nil, closeErr
 			}
 		}
 		return &dirFile{
@@ -480,6 +483,7 @@ func (f ArchiveFS) Open(name string) (fs.File, error) {
 		fsFile = innerFile
 		if archiveFile != nil {
 			fsFile = closeBoth{File: innerFile, c: archiveFile}
+			archiveFile = nil // ownership transferred to fsFile; don't close it out from under it
 		}
 
 		if decompressor != nil {

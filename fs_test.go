@@ -294,6 +294,41 @@ func TestArchiveFS_ReadDir(t *testing.T) {
 	}
 }
 
+// TestArchiveFS_OpenDirDoesNotLeakFileHandle guards against a regression where
+// Open() on a directory inside a Path-backed archive never closed the
+// underlying os.File it opened to read the archive. dirFile.Close is a no-op
+// and never references that handle, so the leak was previously invisible
+// until the process ran out of file descriptors (or, on Windows, until the
+// file couldn't be deleted while a leaked handle happened to still be open).
+// Enough iterations exhausts the process's fd limit on every platform if the
+// leak regresses; the fix closes the handle before Open() even returns, so
+// this doesn't depend on the caller closing the returned fs.File.
+func TestArchiveFS_OpenDirDoesNotLeakFileHandle(t *testing.T) {
+	tmpFile, err := os.CreateTemp(t.TempDir(), "archive-*.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tmpFile.Write(unorderZip); err != nil {
+		t.Fatal(err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := ArchiveFS{Path: tmpFile.Name(), Format: Zip{}}
+
+	const iterations = 2000
+	for i := 0; i < iterations; i++ {
+		f, err := fsys.Open("1")
+		if err != nil {
+			t.Fatalf("iteration %d: Open(%q): %v", i, "1", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("iteration %d: Close: %v", i, err)
+		}
+	}
+}
+
 func TestArchiveFS_Sub(t *testing.T) {
 	fsys := &ArchiveFS{
 		Stream: io.NewSectionReader(bytes.NewReader(unorderZip), 0, int64(len(unorderZip))),
